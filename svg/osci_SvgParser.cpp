@@ -36,6 +36,9 @@ int xmlNestingDepth(const juce::String& xml) {
             depth = std::max(0, depth - 1);
         } else if (previous != '/') {
             deepest = std::max(deepest, ++depth);
+        } else {
+            // A self-closing element is a level too, as JUCE counts them.
+            deepest = std::max(deepest, depth + 1);
         }
     }
     return deepest;
@@ -43,7 +46,8 @@ int xmlNestingDepth(const juce::String& xml) {
 }
 
 bool SvgParser::readable(const juce::String& svg) {
-    return osci::xmlNestingDepth(svg) <= 256;
+    // JUCE's SVG parser refuses documents nested deeper than this.
+    return osci::xmlNestingDepth(svg) <= 128;
 }
 
 SvgParser::SvgParser(juce::String svgFile, bool reportErrors) {
