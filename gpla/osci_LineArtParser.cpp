@@ -136,7 +136,7 @@ std::optional<std::vector<osci::Line>> LineArtParser::parseFrameBody(const int64
     index++;
     makeChars(rawData, tag);
 
-    double focalLength;
+    double focalLength = 0;
     std::vector<std::vector<double>> allMatrices;
     std::vector<std::vector<std::vector<osci::Point>>> allVertices;
     while (strcmp(tag, "OBJECTS ") != 0) {
@@ -314,7 +314,9 @@ std::vector<std::vector<osci::Line>> LineArtParser::parseJsonFrames(juce::String
     // If json parse failed, stop and parse default fallback instead
     if (json.isVoid()) return epicFail();
 
-    auto jsonFrames = *json.getProperty("frames", juce::Array<juce::var>()).getArray();
+    auto* framesArray = json.getProperty("frames", juce::var()).getArray();
+    if (framesArray == nullptr) return epicFail();
+    auto jsonFrames = *framesArray;
     int numFrames = jsonFrames.size();
 
     // If json does not contain any frames, stop and parse no-frames fallback instead
@@ -323,7 +325,8 @@ std::vector<std::vector<osci::Line>> LineArtParser::parseJsonFrames(juce::String
     bool hasValidFrames = false;
 
     for (int f = 0; f < numFrames; f++) {
-        juce::Array<juce::var> objects = *jsonFrames[f].getProperty("objects", juce::Array<juce::var>()).getArray();
+        auto* objectsArray = jsonFrames[f].getProperty("objects", juce::var()).getArray();
+        juce::Array<juce::var> objects = objectsArray != nullptr ? *objectsArray : juce::Array<juce::var>();
         juce::var focalLengthVar = jsonFrames[f].getProperty("focalLength", juce::var());
 
         // Ensure that there actually are objects and that the focal length is defined
@@ -360,6 +363,8 @@ std::vector<std::unique_ptr<osci::Shape>> LineArtParser::draw() {
 
 std::vector<std::vector<osci::Point>> LineArtParser::reorderVertices(std::vector<std::vector<osci::Point>> vertices) {
     std::vector<std::vector<osci::Point>> reorderedVertices;
+    // An empty stroke has no ends to join, so it is left out.
+    vertices.erase(std::remove_if(vertices.begin(), vertices.end(), [](const auto& stroke) { return stroke.empty(); }), vertices.end());
 
     if (vertices.size() > 0) {
         std::vector<bool> visited = std::vector<bool>(vertices.size(), false);
@@ -409,24 +414,29 @@ std::vector<osci::Line> LineArtParser::generateFrame(juce::Array <juce::var> obj
     std::vector<std::vector<std::vector<osci::Point>>> allVertices;
 
     for (int i = 0; i < objects.size(); i++) {
-        auto verticesArray = *objects[i].getProperty("vertices", juce::Array<juce::var>()).getArray();
+        auto* verticesArray = objects[i].getProperty("vertices", juce::var()).getArray();
         std::vector<std::vector<osci::Point>> vertices;
 
-        for (auto& vertexArrayVar : verticesArray) {
+        for (auto& vertexArrayVar : verticesArray != nullptr ? *verticesArray : juce::Array<juce::var>()) {
             vertices.push_back(std::vector<osci::Point>());
-            auto& vertexArray = *vertexArrayVar.getArray();
-            for (auto& vertex : vertexArray) {
+            auto* vertexArray = vertexArrayVar.getArray();
+            if (vertexArray == nullptr) {
+                continue;
+            }
+            for (auto& vertex : *vertexArray) {
                 double x = vertex.getProperty("x", 0);
                 double y = vertex.getProperty("y", 0);
                 double z = vertex.getProperty("z", 0);
                 vertices[vertices.size() - 1].push_back(osci::Point(x, y, z));
             }
         }
-        auto matrix = *objects[i].getProperty("matrix", juce::Array<juce::var>()).getArray();
+        auto* matrix = objects[i].getProperty("matrix", juce::var()).getArray();
 
         allMatrices.push_back(std::vector<double>());
-        for (auto& value : matrix) {
-            allMatrices[i].push_back(value);
+        if (matrix != nullptr) {
+            for (auto& value : *matrix) {
+                allMatrices[i].push_back(value);
+            }
         }
 
         allVertices.push_back(reorderVertices(vertices));
@@ -438,9 +448,13 @@ std::vector<osci::Line> LineArtParser::assembleFrame(std::vector<std::vector<std
     // generate a frame from the vertices and matrix
     std::vector<osci::Line> frame;
 
-    for (int i = 0; i < allVertices.size(); i++) {
-        for (int j = 0; j < allVertices[i].size(); j++) {
-            for (int k = 0; k < allVertices[i][j].size() - 1; k++) {
+    for (size_t i = 0; i < allVertices.size() && i < allMatrices.size(); i++) {
+        // An object needs the matrix's first three rows to be placed.
+        if (allMatrices[i].size() < 12) {
+            continue;
+        }
+        for (size_t j = 0; j < allVertices[i].size(); j++) {
+            for (size_t k = 0; k + 1 < allVertices[i][j].size(); k++) {
                 auto start = allVertices[i][j][k];
                 auto end = allVertices[i][j][k + 1];
 
